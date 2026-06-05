@@ -1,0 +1,543 @@
+<!DOCTYPE html>
+<html lang="fi">
+<head>
+    <meta charset="UTF-8">
+    <title>ATARI LOOPER v3.1 - SYNC & CHOPPER (FIXED)</title>
+    <style>
+        /* Atari 2600 / 8-bit Retrostailaus */
+        body {
+            background-color: #1a1a1a; color: #00ff00;
+            font-family: 'Courier New', Courier, monospace;
+            text-align: center; padding: 10px; margin: 0;
+        }
+        #atari-container {
+            border: 4px solid #a05000; background-color: #000000;
+            display: inline-block; padding: 20px;
+            box-shadow: 0 0 20px rgba(0, 255, 0, 0.3); border-radius: 10px;
+            max-width: 95vw;
+        }
+        h1 {
+            color: #ffcc00; text-shadow: 2px 2px #ff0000;
+            letter-spacing: 4px; margin-bottom: 5px;
+        }
+        .subtitle { color: #00ffff; font-size: 12px; margin-bottom: 20px; text-transform: uppercase; }
+        .controls { margin: 15px 0; }
+        button {
+            background-color: #333; color: #fff; border: 3px solid #777;
+            padding: 8px 15px; font-size: 14px; font-family: 'Courier New', Courier, monospace;
+            font-weight: bold; cursor: pointer; margin: 3px; text-transform: uppercase;
+            box-shadow: 2px 2px 0px #000;
+        }
+        button:active { transform: translate(2px, 2px); box-shadow: 0px 0px 0px #000; }
+        button.active { background-color: #ff0000; border-color: #ff5555; animation: blink 1s infinite; }
+        button.fx-active { background-color: #00ffff; color: #000; border-color: #00aaaa; }
+        button.sync-active { background-color: #ff00ff; color: #fff; border-color: #aa00aa; }
+        button:disabled { background-color: #222; color: #555; border-color: #333; cursor: not-allowed; }
+        
+        #master-info {
+            background: #222; border: 2px solid #ffcc00; color: #ffcc00;
+            padding: 5px; margin-bottom: 10px; font-size: 14px; display: inline-block;
+        }
+
+        #scratch-pad {
+            width: 100%; height: 50px; background: linear-gradient(to bottom, #333, #111, #333);
+            border: 3px solid #ffcc00; margin: 15px 0; display: flex; align-items: center;
+            justify-content: center; color: #ff00ff; font-weight: bold; cursor: ew-resize; user-select: none;
+        }
+        #status-display {
+            background-color: #111; border: 2px dashed #00ff00; padding: 10px;
+            margin: 10px auto; min-height: 20px; color: #00ff00; font-size: 14px;
+        }
+        
+        #mixer { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; margin-top: 20px; }
+        .track {
+            border: 2px solid #555; background: #111; padding: 10px; width: 160px;
+            display: flex; flex-direction: column; align-items: center;
+        }
+        .track h3 { margin: 0 0 10px 0; font-size: 14px; color: #ffcc00; }
+        .track input[type=range] { width: 90%; margin: 5px 0; }
+        .track label { font-size: 10px; color: #aaa; margin-top: 5px; }
+        .track-controls { display: flex; flex-wrap: wrap; justify-content: center; margin-top: 5px; }
+        .track-controls button { font-size: 10px; padding: 5px; margin: 2px; }
+        
+        #sampler-pad { border: 2px solid #00ffff; padding: 10px; margin-top: 15px; background: #0a0a0a; }
+        .sampler-keys { display: flex; justify-content: center; gap: 5px; margin-top: 10px; flex-wrap: wrap; }
+        .s-key {
+            width: 50px; height: 50px; background: #444; border: 2px solid #888; cursor: pointer;
+            display: flex; align-items: center; justify-content: center; font-weight: bold; color: white; font-size: 18px;
+            box-shadow: 2px 2px 0px #000; transition: background 0.1s;
+        }
+        .s-key:active, .s-key.playing { background: #00ff00; color: black; border-color: #00ff00; transform: translate(2px, 2px); box-shadow: none; }
+
+        @keyframes blink { 0% { opacity: 1; } 50% { opacity: 0.5; } 100% { opacity: 1; } }
+    </style>
+</head>
+<body>
+
+<div id="atari-container">
+    <h1>ATARI LOOPER v3.1</h1>
+    <div class="subtitle">Tempo Sync & Master Chopper (Fixed Edition)</div>
+
+    <div id="master-info">MASTER TEMPO: Odottaa 1. raitaa...</div>
+
+    <div class="controls">
+        <button id="btn-start">Rec Track</button>
+        <button id="btn-stop" disabled>Stop Rec</button>
+        <button id="btn-play-all">Play All</button>
+        <button id="btn-stop-all">Stop All</button>
+    </div>
+
+    <div id="status-display">STATUS: READY - Paina 'Rec Track' aloittaaksesi</div>
+
+    <div id="scratch-pad">=== MASTER SCRATCH PAD ===</div>
+
+    <div id="sampler-pad">
+        <div><strong>SAMPLER CHOPPER</strong></div>
+        <div style="font-size:10px; color:#aaa;">Soita koskettimilla 1-8 (tai klikkaa hiirellä)</div>
+        <div class="sampler-keys" id="sampler-keys-container">
+            </div>
+    </div>
+
+    <div id="mixer">
+        </div>
+</div>
+
+<script>
+    // --- GLOBAALIT MUUTTUJAT ---
+    const MAX_TRACKS = 8;
+    let tracks = []; 
+    
+    let audioCtx = null;
+    let stream = null;
+    let mediaRecorder = null;
+    let recordedChunks = [];
+    let isMasterPlaying = false;
+
+    // Master Sync Muuttujat
+    let masterDuration = 0; 
+    let masterBPM = 120; // Default
+    let isMasterSet = false;
+
+    // Sampler muuttujat
+    let samplerBuffer = null;
+    let slices = [];
+    let activeSliceSource = null;
+
+    // UI Elementit
+    const btnStart = document.getElementById('btn-start');
+    const btnStop = document.getElementById('btn-stop');
+    const btnPlayAll = document.getElementById('btn-play-all');
+    const btnStopAll = document.getElementById('btn-stop-all');
+    const statusDisplay = document.getElementById('status-display');
+    const masterInfo = document.getElementById('master-info');
+    const mixerContainer = document.getElementById('mixer');
+    const scratchPad = document.getElementById('scratch-pad');
+    const samplerKeysContainer = document.getElementById('sampler-keys-container');
+
+    function setStatus(text) { statusDisplay.innerHTML = `STATUS: ${text}`; }
+
+    // Alustetaan tyhjät padit käyttöliittymään heti
+    function initEmptyPads() {
+        samplerKeysContainer.innerHTML = '';
+        for(let i=1; i<=8; i++) {
+            const keyDiv = document.createElement('div');
+            keyDiv.className = 's-key';
+            keyDiv.id = `s-key-${i}`;
+            keyDiv.innerText = i;
+            // Hiiriklikkauksen tuki samplerille
+            keyDiv.addEventListener('mousedown', () => triggerSamplerPad(i.toString()));
+            samplerKeysContainer.appendChild(keyDiv);
+        }
+    }
+    initEmptyPads();
+
+    // --- ALUSTUS & NAUHOITUS ---
+    btnStart.addEventListener('click', async () => {
+        if (tracks.length >= MAX_TRACKS) {
+            setStatus("VIRHE: MAKSIMI RAITAMÄÄRÄ (8) SAAVUTETTU.");
+            return;
+        }
+
+        recordedChunks = [];
+        try {
+            // Huom! V3 bugin korjaus: AudioContextia ei luoda vielä tässä, vaan vasta nauhoituksen päättyessä, 
+            // jottei selain estä kaappausikkunaa.
+            
+            stream = await navigator.mediaDevices.getDisplayMedia({
+                video: true,
+                audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }
+            });
+
+            const audioTracks = stream.getAudioTracks();
+            if (audioTracks.length === 0) {
+                alert("Ääntä ei valittu! Ruksita 'Jaa järjestelmän ääni'.");
+                stream.getTracks().forEach(t => t.stop());
+                return;
+            }
+
+            stream.getVideoTracks().forEach(t => t.stop());
+            const audioStream = new MediaStream(audioTracks);
+
+            mediaRecorder = new MediaRecorder(audioStream);
+            mediaRecorder.ondataavailable = e => { if (e.data.size > 0) recordedChunks.push(e.data); };
+
+            mediaRecorder.onstop = async () => {
+                const blob = new Blob(recordedChunks, { type: 'audio/webm' });
+                const arrayBuffer = await blob.arrayBuffer();
+                
+                // AudioCtx alustus turvallisesti täällä! (Kuten v2:ssa)
+                if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+                
+                audioCtx.decodeAudioData(arrayBuffer, (buffer) => {
+                    handleNewRecording(buffer);
+                }, (e) => {
+                    setStatus("VIRHE DEKOODAUKSESSA.");
+                });
+            };
+
+            mediaRecorder.start();
+            btnStart.disabled = true;
+            btnStart.classList.add('active');
+            btnStop.disabled = false;
+            setStatus(`NAUHOITETAAN RAITAA ${tracks.length + 1}...`);
+
+        } catch (err) {
+            console.error(err);
+            setStatus("VIRHE KAAPPAUKSESSA.");
+        }
+    });
+
+    btnStop.addEventListener('click', () => {
+        if (mediaRecorder && mediaRecorder.state !== 'inactive') {
+            mediaRecorder.stop();
+            stream.getTracks().forEach(t => t.stop());
+        }
+        btnStart.disabled = false;
+        btnStart.classList.remove('active');
+        btnStop.disabled = true;
+    });
+
+    // --- KUN NAUHOITUS PÄÄTTYY ---
+    function handleNewRecording(buffer) {
+        // Ensimmäinen raita määrittää masterin
+        if (!isMasterSet) {
+            masterDuration = buffer.duration;
+            masterBPM = detectBPM(buffer);
+            isMasterSet = true;
+            masterInfo.innerText = `MASTER: Pituus ${masterDuration.toFixed(2)}s | ~${masterBPM} BPM`;
+            setStatus(`MASTER RAITA TALLENNETTU.`);
+        } else {
+            setStatus(`RAITA ${tracks.length + 1} TALLENNETTU.`);
+        }
+        
+        createTrack(buffer);
+        setupSampler(buffer); // Uusin raita on aina sampleriin
+        
+        // Soitetaan automaattisesti jos play on päällä
+        if (isMasterPlaying) restartTrack(tracks[tracks.length-1]);
+    }
+
+    // --- RAITOJEN HALLINTA (MIXER) ---
+    function createTrack(buffer) {
+        const trackId = tracks.length;
+        
+        // Audion reititys: Source -> StutterNode (Chopper) -> GainNode (Vol) -> Panner -> Dest
+        const stutterNode = audioCtx.createGain();
+        const gainNode = audioCtx.createGain();
+        const pannerNode = audioCtx.createStereoPanner ? audioCtx.createStereoPanner() : null;
+        
+        stutterNode.gain.value = 1;
+        gainNode.gain.value = 1;
+
+        stutterNode.connect(gainNode);
+        if (pannerNode) {
+            gainNode.connect(pannerNode);
+            pannerNode.connect(audioCtx.destination);
+        } else {
+            gainNode.connect(audioCtx.destination);
+        }
+
+        // Lasketaan synkkauskerroin verrattuna Master-pituuteen
+        let syncedRate = 1;
+        if (isMasterSet && masterDuration > 0) {
+            let ratio = buffer.duration / masterDuration;
+            let targetMultiple = Math.round(ratio * 2) / 2;
+            if (targetMultiple === 0) targetMultiple = 0.5;
+            syncedRate = buffer.duration / (masterDuration * targetMultiple);
+        }
+
+        const trackObj = {
+            id: trackId,
+            buffer: buffer,
+            stutterNode: stutterNode,
+            gainNode: gainNode,
+            pannerNode: pannerNode,
+            source: null,
+            isPlaying: false,
+            isReversed: false,
+            isStuttering: false,
+            originalRate: 1,
+            syncedRate: syncedRate,
+            isSynced: true, // Synkroni oletuksena
+            playbackRate: syncedRate, 
+            stutterInterval: null
+        };
+        tracks.push(trackObj);
+        buildTrackUI(trackObj);
+    }
+
+    function buildTrackUI(track) {
+        const tDiv = document.createElement('div');
+        tDiv.className = 'track';
+        tDiv.innerHTML = `
+            <h3>RAITA ${track.id + 1}</h3>
+            
+            <label>VOLUUMI</label>
+            <input type="range" min="0" max="2" step="0.1" value="1" class="vol-slider">
+            
+            <label>PANOROINTI</label>
+            <input type="range" min="-1" max="1" step="0.1" value="0" class="pan-slider">
+            
+            <div class="track-controls">
+                <button class="btn-sync ${track.isSynced ? 'sync-active' : ''}">${track.isSynced ? 'SYNC: ON' : 'SYNC: OFF'}</button>
+                <button class="btn-rev">REV</button>
+                <button class="btn-stutter">CHOP</button>
+            </div>
+        `;
+        mixerContainer.appendChild(tDiv);
+
+        // Voluumi & Panorointi
+        tDiv.querySelector('.vol-slider').addEventListener('input', (e) => track.gainNode.gain.value = e.target.value);
+        tDiv.querySelector('.pan-slider').addEventListener('input', (e) => {
+            if(track.pannerNode) track.pannerNode.pan.value = parseFloat(e.target.value);
+        });
+
+        // Sync
+        const syncBtn = tDiv.querySelector('.btn-sync');
+        syncBtn.addEventListener('click', () => {
+            track.isSynced = !track.isSynced;
+            track.playbackRate = track.isSynced ? track.syncedRate : track.originalRate;
+            syncBtn.className = `btn-sync ${track.isSynced ? 'sync-active' : ''}`;
+            syncBtn.innerText = track.isSynced ? 'SYNC: ON' : 'SYNC: OFF';
+            if (track.source) track.source.playbackRate.value = track.playbackRate;
+        });
+
+        // Reverse
+        const revBtn = tDiv.querySelector('.btn-rev');
+        revBtn.addEventListener('click', () => {
+            track.isReversed = !track.isReversed;
+            revBtn.classList.toggle('fx-active');
+            reverseBufferData(track.buffer); 
+            if(track.isPlaying && isMasterPlaying) restartTrack(track);
+        });
+
+        // Tempo-synkronoitu Chopper / Stutter
+        const stutterBtn = tDiv.querySelector('.btn-stutter');
+        
+        const startChopper = () => {
+            track.isStuttering = true;
+            stutterBtn.classList.add('fx-active');
+            
+            let sixteenthNoteMs = (60000 / (masterBPM || 120)) / 4;
+            
+            track.stutterInterval = setInterval(() => {
+                track.stutterNode.gain.value = track.stutterNode.gain.value > 0.1 ? 0 : 1;
+            }, sixteenthNoteMs);
+        };
+
+        const stopChopper = () => {
+            if(track.isStuttering) {
+                track.isStuttering = false;
+                stutterBtn.classList.remove('fx-active');
+                clearInterval(track.stutterInterval);
+                track.stutterNode.gain.value = 1; 
+            }
+        };
+
+        stutterBtn.addEventListener('mousedown', startChopper);
+        stutterBtn.addEventListener('mouseup', stopChopper);
+        stutterBtn.addEventListener('mouseleave', stopChopper);
+        
+        // Touch-tuki mobiilille
+        stutterBtn.addEventListener('touchstart', (e) => { e.preventDefault(); startChopper(); });
+        stutterBtn.addEventListener('touchend', (e) => { e.preventDefault(); stopChopper(); });
+    }
+
+    function reverseBufferData(buffer) {
+        for (let i = 0; i < buffer.numberOfChannels; i++) {
+            Array.prototype.reverse.call(buffer.getChannelData(i));
+        }
+    }
+
+    // --- MASTER PLAYBACK ---
+    btnPlayAll.addEventListener('click', async () => {
+        if (!audioCtx) return;
+        if (audioCtx.state === 'suspended') await audioCtx.resume();
+        
+        isMasterPlaying = true;
+        setStatus("TOISTETAAN KAIKKI RAIDAT");
+        tracks.forEach(track => {
+            if (track.isPlaying) stopTrack(track);
+            startTrack(track);
+        });
+    });
+
+    btnStopAll.addEventListener('click', () => {
+        isMasterPlaying = false;
+        setStatus("PYSÄYTETTY");
+        tracks.forEach(track => stopTrack(track));
+    });
+
+    function startTrack(track) {
+        track.source = audioCtx.createBufferSource();
+        track.source.buffer = track.buffer;
+        track.source.loop = true;
+        track.source.playbackRate.value = track.playbackRate;
+        track.source.connect(track.stutterNode); 
+        track.source.start(0);
+        track.isPlaying = true;
+    }
+
+    function stopTrack(track) {
+        if (track.source) {
+            try { track.source.stop(); } catch(e) {}
+            track.source.disconnect();
+        }
+        track.isPlaying = false;
+    }
+
+    function restartTrack(track) {
+        stopTrack(track);
+        startTrack(track);
+    }
+
+    // --- TEMPO ANALYYSI JA SAMPLER (Pilkkominen) ---
+    function detectBPM(buffer) {
+        const data = buffer.getChannelData(0);
+        let peaks = [];
+        const threshold = 0.5;
+        const sampleRate = buffer.sampleRate;
+        
+        for (let i = 0; i < data.length; i++) {
+            if (Math.abs(data[i]) > threshold) {
+                if (peaks.length === 0 || i - peaks[peaks.length - 1] > sampleRate / 4) { 
+                    peaks.push(i);
+                }
+            }
+        }
+        
+        if (peaks.length > 1) {
+            let intervals = [];
+            for (let i = 1; i < peaks.length; i++) intervals.push(peaks[i] - peaks[i-1]);
+            let avgInterval = intervals.reduce((a, b) => a + b) / intervals.length;
+            let bpm = Math.round(60 / (avgInterval / sampleRate));
+            while(bpm < 60) bpm *= 2;
+            while(bpm > 180) bpm /= 2;
+            return bpm;
+        }
+        return 120;
+    }
+
+    function setupSampler(buffer) {
+        samplerBuffer = buffer;
+        slices = [];
+        
+        const duration = buffer.duration;
+        const sliceTime = duration / 8;
+
+        for(let i=0; i<8; i++) {
+            slices.push({
+                start: i * sliceTime,
+                end: (i + 1) * sliceTime,
+                key: (i + 1).toString()
+            });
+        }
+    }
+
+    function triggerSamplerPad(keyString) {
+        if(!samplerBuffer) return;
+        if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
+
+        const sliceIndex = slices.findIndex(s => s.key === keyString);
+        if (sliceIndex !== -1) {
+            playSlice(sliceIndex);
+        }
+    }
+
+    window.addEventListener('keydown', (e) => {
+        if (['INPUT', 'BUTTON'].includes(e.target.tagName)) return; 
+        if (!e.repeat) {
+            triggerSamplerPad(e.key);
+        }
+    });
+
+    window.addEventListener('keyup', (e) => {
+        const keyDiv = document.getElementById(`s-key-${e.key}`);
+        if(keyDiv) keyDiv.classList.remove('playing');
+    });
+    
+    window.addEventListener('mouseup', () => {
+        document.querySelectorAll('.s-key').forEach(el => el.classList.remove('playing'));
+    });
+
+    function playSlice(index) {
+        if (activeSliceSource) {
+            try { activeSliceSource.stop(); } catch(e){}
+        }
+
+        const slice = slices[index];
+        activeSliceSource = audioCtx.createBufferSource();
+        activeSliceSource.buffer = samplerBuffer;
+        activeSliceSource.connect(audioCtx.destination);
+        activeSliceSource.start(0, slice.start, slice.end - slice.start);
+        
+        const keyDiv = document.getElementById(`s-key-${slice.key}`);
+        if(keyDiv) {
+            document.querySelectorAll('.s-key').forEach(el => el.classList.remove('playing'));
+            keyDiv.classList.add('playing');
+        }
+    }
+
+    // --- MASTER SCRATCH PAD ---
+    let isScratching = false;
+    let lastX = 0;
+
+    scratchPad.addEventListener('mousedown', (e) => {
+        if (!isMasterPlaying) return;
+        isScratching = true;
+        lastX = e.clientX;
+        tracks.forEach(t => { if(t.source) t.source.playbackRate.value = 0; });
+        setStatus("MASTER SCRATCHING...");
+    });
+
+    window.addEventListener('mousemove', (e) => {
+        if (!isScratching) return;
+        let deltaX = e.clientX - lastX;
+        lastX = e.clientX;
+
+        let scratchSpeed = deltaX * 0.1;
+        if (scratchSpeed > 3) scratchSpeed = 3;
+        if (scratchSpeed < -3) scratchSpeed = -3;
+
+        tracks.forEach(t => { 
+            if(t.source) t.source.playbackRate.value = scratchSpeed; 
+        });
+    });
+
+    window.addEventListener('mouseup', () => {
+        if (isScratching) {
+            isScratching = false;
+            tracks.forEach(t => { 
+                if(t.source) t.source.playbackRate.value = t.playbackRate; 
+            });
+            setStatus("TOISTO JATKUU...");
+        }
+    });
+    scratchPad.addEventListener('mouseleave', () => {
+        if(isScratching) window.dispatchEvent(new Event('mouseup'));
+    });
+
+</script>
+
+</body>
+</html>
